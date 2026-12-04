@@ -119,7 +119,7 @@ func winBytesEq(a const []byte, b const []byte) bool {
 	return true
 }
 
-func ListDevices(list *DeviceList, sys Syscall, fs FS, env Env) i64 with Div, Unsafe {
+func ListDevices(list *DeviceList, sys Syscall, fs FS, env Env) i64 with Unsafe {
 	_ = sys
 	_ = fs
 	_ = env
@@ -225,7 +225,7 @@ func OpenRecord(
 	streamName string,
 	rate u32,
 	fragBytes u32,
-) i64 with Div, Unsafe {
+) i64 with Unsafe {
 	var empty [0]byte
 	return OpenRecordDev(st, sys, fs, env, appName, streamName, empty[:], rate, fragBytes)
 }
@@ -240,7 +240,7 @@ func OpenRecordDev(
 	devName const []byte,
 	rate u32,
 	fragBytes u32,
-) i64 with Div, Unsafe {
+) i64 with Unsafe {
 	_ = sys
 	_ = fs
 	_ = env
@@ -352,7 +352,7 @@ func OpenPlayback(
 	appName string,
 	streamName string,
 	rate u32,
-) i64 with Div, Unsafe {
+) i64 with Unsafe {
 	var empty [0]byte
 	return OpenPlaybackDev(st, sys, fs, env, appName, streamName, empty[:], rate, u32(winBufBytes))
 }
@@ -367,7 +367,7 @@ func OpenPlaybackDev(
 	devName const []byte,
 	rate u32,
 	tlengthBytes u32,
-) i64 with Div, Unsafe {
+) i64 with Unsafe {
 	_ = sys
 	_ = fs
 	_ = env
@@ -580,7 +580,7 @@ func (s *Stream) Drain(sys Syscall) i64 with Div, Unsafe {
 	return 0
 }
 
-func (s *Stream) Close(sys Syscall) with Div, Unsafe {
+func (s *Stream) Close(sys Syscall) with Unsafe {
 	_ = sys
 	if s.hWave == 0 {
 		return

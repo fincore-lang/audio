@@ -1,0 +1,408 @@
+// Package audio — Pure-FinCore PulseAudio / PipeWire Native Wire Protocol v16
+// TagStruct codec and device-list parser (Linux backend).
+package audio on linux with FS, Env, Syscall, Div, Unsafe
+
+const (
+	// PulseAudio Native Protocol v16 wire constants
+	paProtoVersion   u32 = 16
+	paCtrlChannel    u32 = 0xFFFFFFFF
+	paInvalidIndex   u32 = 0xFFFFFFFF
+	paSampleFmtS16LE u8  = 3
+	paChanPosMono    u8  = 0
+	paVolumeNorm     u32 = 0x10000
+
+	paCmdError                u32 = 0
+	paCmdTimeout              u32 = 1
+	paCmdReply                u32 = 2
+	paCmdCreatePlaybackStream u32 = 3
+	paCmdDeletePlaybackStream u32 = 4
+	paCmdCreateRecordStream   u32 = 5
+	paCmdDeleteRecordStream   u32 = 6
+	paCmdAuth                 u32 = 8
+	paCmdSetClientName        u32 = 9
+	paCmdDrainPlaybackStream  u32 = 12
+	paCmdGetSinkInfoList      u32 = 22
+	paCmdGetSourceInfoList    u32 = 24
+	paCmdRequest              u32 = 61
+
+	// TagStruct type markers
+	paTagString     byte = 't'
+	paTagStringNull byte = 'N'
+	paTagU32        byte = 'L'
+	paTagU8         byte = 'B'
+	paTagU64        byte = 'R'
+	paTagS64        byte = 'r'
+	paTagSampleSpec byte = 'a'
+	paTagArbitrary  byte = 'x'
+	paTagBoolTrue   byte = '1'
+	paTagBoolFalse  byte = '0'
+	paTagTimeval    byte = 'T'
+	paTagUsec       byte = 'U'
+	paTagChannelMap byte = 'm'
+	paTagCVolume    byte = 'v'
+	paTagProplist   byte = 'P'
+	paTagVolume     byte = 'V'
+)
+
+// ---------------------------------------------------------------------------
+// Pure big-endian wire helpers & PulseAudio TagStruct codec
+
+func paPutU32BE(dst []byte, off usize, v u32) {
+	dst[off] = byte((v >> 24) & 0xFF)
+	dst[off+1] = byte((v >> 16) & 0xFF)
+	dst[off+2] = byte((v >> 8) & 0xFF)
+	dst[off+3] = byte(v & 0xFF)
+}
+
+func paPutU64BE(dst []byte, off usize, v u64) {
+	paPutU32BE(dst, off, u32(v>>32))
+	paPutU32BE(dst, off+4, u32(v&0xFFFFFFFF))
+}
+
+func paGetU32BE(src const []byte, off usize) u32 {
+	return (u32(src[off]) << 24) |
+		(u32(src[off+1]) << 16) |
+		(u32(src[off+2]) << 8) |
+		u32(src[off+3])
+}
+
+type paTagBuf struct {
+	data [1024]byte
+	pos  usize
+}
+
+func (tb *paTagBuf) putByte(b byte) {
+	if tb.pos < len(tb.data) {
+		tb.data[tb.pos] = b
+		tb.pos++
+	}
+}
+
+func (tb *paTagBuf) putBytes(src const []byte) {
+	for i := usize(0); i < len(src); i++ {
+		if tb.pos >= len(tb.data) {
+			break
+		}
+		tb.data[tb.pos] = src[i]
+		tb.pos++
+	}
+}
+
+func (tb *paTagBuf) putU32(v u32) {
+	tb.putByte(paTagU32)
+	if tb.pos+4 <= len(tb.data) {
+		paPutU32BE(tb.data[:], tb.pos, v)
+		tb.pos += 4
+	}
+}
+
+func (tb *paTagBuf) putBool(v bool) {
+	if v {
+		tb.putByte(paTagBoolTrue)
+	} else {
+		tb.putByte(paTagBoolFalse)
+	}
+}
+
+func (tb *paTagBuf) putStrNull() {
+	tb.putByte(paTagStringNull)
+}
+
+func (tb *paTagBuf) putStr(s const []byte) {
+	tb.putByte(paTagString)
+	tb.putBytes(s)
+	tb.putByte(0)
+}
+
+func (tb *paTagBuf) putArbitrary(raw const []byte) {
+	tb.putByte(paTagArbitrary)
+	if tb.pos+4 <= len(tb.data) {
+		paPutU32BE(tb.data[:], tb.pos, u32(len(raw)))
+		tb.pos += 4
+	}
+	tb.putBytes(raw)
+}
+
+func (tb *paTagBuf) putSampleSpecMonoS16(rate u32) {
+	tb.putByte(paTagSampleSpec)
+	tb.putByte(paSampleFmtS16LE)
+	tb.putByte(1)
+	if tb.pos+4 <= len(tb.data) {
+		paPutU32BE(tb.data[:], tb.pos, rate)
+		tb.pos += 4
+	}
+}
+
+func (tb *paTagBuf) putChannelMapMono() {
+	tb.putByte(paTagChannelMap)
+	tb.putByte(1)
+	tb.putByte(paChanPosMono)
+}
+
+func (tb *paTagBuf) putCVolumeMono(vol u32) {
+	tb.putByte(paTagCVolume)
+	tb.putByte(1)
+	if tb.pos+4 <= len(tb.data) {
+		paPutU32BE(tb.data[:], tb.pos, vol)
+		tb.pos += 4
+	}
+}
+
+func (tb *paTagBuf) putProplistEntry(key const []byte, val const []byte) {
+	tb.putStr(key)
+	n := u32(len(val) + 1)
+	tb.putU32(n)
+	tb.putByte(paTagArbitrary)
+	if tb.pos+4 <= len(tb.data) {
+		paPutU32BE(tb.data[:], tb.pos, n)
+		tb.pos += 4
+	}
+	tb.putBytes(val)
+	tb.putByte(0)
+}
+
+func (tb *paTagBuf) putProplist1(k1 const []byte, v1 const []byte) {
+	tb.putByte(paTagProplist)
+	tb.putProplistEntry(k1, v1)
+	tb.putStrNull()
+}
+
+func (tb *paTagBuf) putProplist2(k1 const []byte, v1 const []byte, k2 const []byte, v2 const []byte) {
+	tb.putByte(paTagProplist)
+	tb.putProplistEntry(k1, v1)
+	tb.putProplistEntry(k2, v2)
+	tb.putStrNull()
+}
+
+func paReadTagU32At(buf const []byte, off usize) (u32, bool) {
+	if off+5 > len(buf) || buf[off] != paTagU32 {
+		return 0, false
+	}
+	return paGetU32BE(buf, off+1), true
+}
+
+func paDecU32(buf const []byte, pos *usize) (u32, bool) {
+	p := *pos
+	if p+5 > len(buf) || buf[p] != paTagU32 {
+		return 0, false
+	}
+	v := paGetU32BE(buf, p+1)
+	*pos = p + 5
+	return v, true
+}
+
+func paDecStr(buf const []byte, pos *usize, dst []byte) (usize, bool) {
+	p := *pos
+	if p >= len(buf) {
+		return 0, false
+	}
+	if buf[p] == paTagStringNull {
+		*pos = p + 1
+		return 0, true
+	}
+	if buf[p] != paTagString {
+		return 0, false
+	}
+	p++
+	n := usize(0)
+	for p < len(buf) {
+		b := buf[p]
+		p++
+		if b == 0 {
+			*pos = p
+			return n, true
+		}
+		if n < len(dst) {
+			dst[n] = b
+			n++
+		}
+	}
+	return 0, false
+}
+
+func paSkipTag(buf const []byte, pos *usize) bool with Div {
+	p := *pos
+	if p >= len(buf) {
+		return false
+	}
+	tag := buf[p]
+	p++
+	if tag == paTagStringNull || tag == paTagBoolTrue || tag == paTagBoolFalse {
+		*pos = p
+		return true
+	}
+	if tag == paTagU8 {
+		if p+1 > len(buf) {
+			return false
+		}
+		*pos = p + 1
+		return true
+	}
+	if tag == paTagU32 || tag == paTagVolume {
+		if p+4 > len(buf) {
+			return false
+		}
+		*pos = p + 4
+		return true
+	}
+	if tag == paTagU64 || tag == paTagS64 || tag == paTagUsec || tag == paTagTimeval {
+		if p+8 > len(buf) {
+			return false
+		}
+		*pos = p + 8
+		return true
+	}
+	if tag == paTagSampleSpec {
+		if p+6 > len(buf) {
+			return false
+		}
+		*pos = p + 6
+		return true
+	}
+	if tag == paTagString {
+		for p < len(buf) {
+			b := buf[p]
+			p++
+			if b == 0 {
+				*pos = p
+				return true
+			}
+		}
+		return false
+	}
+	if tag == paTagArbitrary {
+		if p+4 > len(buf) {
+			return false
+		}
+		ln := usize(paGetU32BE(buf, p))
+		p += 4
+		if p+ln > len(buf) {
+			return false
+		}
+		*pos = p + ln
+		return true
+	}
+	if tag == paTagChannelMap {
+		if p >= len(buf) {
+			return false
+		}
+		ch := usize(buf[p])
+		p++
+		if p+ch > len(buf) {
+			return false
+		}
+		*pos = p + ch
+		return true
+	}
+	if tag == paTagCVolume {
+		if p >= len(buf) {
+			return false
+		}
+		ch := usize(buf[p])
+		p++
+		if p+ch*4 > len(buf) {
+			return false
+		}
+		*pos = p + ch*4
+		return true
+	}
+	if tag == paTagProplist {
+		for p < len(buf) {
+			if buf[p] == paTagStringNull {
+				*pos = p + 1
+				return true
+			}
+			if buf[p] != paTagString {
+				return false
+			}
+			p++
+			foundNul := false
+			for p < len(buf) {
+				b := buf[p]
+				p++
+				if b == 0 {
+					foundNul = true
+					break
+				}
+			}
+			if !foundNul || p+5 > len(buf) || buf[p] != paTagU32 {
+				return false
+			}
+			p += 5
+			if p+5 > len(buf) || buf[p] != paTagArbitrary {
+				return false
+			}
+			ln := usize(paGetU32BE(buf, p+1))
+			p += 5
+			if p+ln > len(buf) {
+				return false
+			}
+			p += ln
+		}
+		return false
+	}
+	return false
+}
+
+func paParseDeviceListReply(buf const []byte, isSource bool, out []Device) usize with Div {
+	count := usize(0)
+	pos := usize(10) // skip cmd(5) + tag(5)
+	for pos < len(buf) && count < len(out) {
+		idx, ok0 := paDecU32(buf, &pos)
+		if !ok0 {
+			break
+		}
+		var dev Device
+		dev.Index = idx
+		nLen, ok1 := paDecStr(buf, &pos, dev.Name[:])
+		if !ok1 {
+			break
+		}
+		dev.NameLen = nLen
+		dLen, ok2 := paDecStr(buf, &pos, dev.Desc[:])
+		if !ok2 {
+			break
+		}
+		dev.DescLen = dLen
+		// sample_spec, channel_map, owner_module, cvolume, mute
+		if !paSkipTag(buf, &pos) || !paSkipTag(buf, &pos) || !paSkipTag(buf, &pos) || !paSkipTag(buf, &pos) || !paSkipTag(buf, &pos) {
+			break
+		}
+		// monitor_of_sink (source) / monitor_source (sink)
+		monIdx, okMon := paDecU32(buf, &pos)
+		if !okMon {
+			break
+		}
+		if isSource && monIdx != paInvalidIndex {
+			dev.IsMonitor = true
+		}
+		// monitor_name, latency, driver, flags, proplist, configured_latency, base_volume, state, n_volume_steps, card
+		okRest := true
+		for f := usize(0); f < 10; f++ {
+			if !paSkipTag(buf, &pos) {
+				okRest = false
+				break
+			}
+		}
+		if !okRest {
+			break
+		}
+		// Protocol v16+: n_ports + ports[] (name, desc, priority) + active_port
+		nPorts, okP := paDecU32(buf, &pos)
+		if !okP {
+			break
+		}
+		for pi := u32(0); pi < nPorts; pi++ {
+			if !paSkipTag(buf, &pos) || !paSkipTag(buf, &pos) || !paSkipTag(buf, &pos) {
+				okRest = false
+				break
+			}
+		}
+		if !okRest || !paSkipTag(buf, &pos) {
+			break
+		}
+		out[count] = dev
+		count++
+	}
+	return count
+}

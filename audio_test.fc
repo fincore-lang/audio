@@ -1,4 +1,4 @@
-package audio with FS, Env, Syscall, Div, Unsafe
+package audio on linux with FS, Env, Syscall, Div, Unsafe
 
 import (
 	"std/testing"
