@@ -1,0 +1,85 @@
+package audio with FS, Env, Syscall, Div, Unsafe
+
+import (
+	"std/testing"
+)
+
+func TestPulseWireCodecAndDeviceListParse(t *testing.T) with Div {
+	// 1. Big-endian u32/u64 round-trip
+	var buf [8]byte
+	paPutU32BE(buf[:], 0, 0x12345678)
+	t.AssertEqUint(u64(paGetU32BE(buf[:], 0)), 0x12345678, "paGetU32BE round-trip")
+	paPutU64BE(buf[:], 0, 0x1122334455667788)
+	t.AssertEqUint(u64(paGetU32BE(buf[:], 0)), 0x11223344, "paPutU64BE high word")
+	t.AssertEqUint(u64(paGetU32BE(buf[:], 4)), 0x55667788, "paPutU64BE low word")
+
+	// 2. Synthetic PulseAudio v16 GET_SOURCE_INFO_LIST reply with 2 devices (1 mic, 1 monitor)
+	var tb paTagBuf
+	tb.putU32(paCmdReply)
+	tb.putU32(2) // tag
+
+	// Device 0: real microphone (monitor_of_sink = paInvalidIndex)
+	tb.putU32(7)
+	tb.putStr(strView("alsa_input.pci-0000_00_1f.3.pro-input-7"))
+	tb.putStr(strView("Built-in Digital Mic"))
+	tb.putSampleSpecMonoS16(16000)
+	tb.putChannelMapMono()
+	tb.putU32(1) // owner_module
+	tb.putCVolumeMono(paVolumeNorm)
+	tb.putBool(false)          // mute
+	tb.putU32(paInvalidIndex)  // monitor_of_sink -> NOT monitor
+	tb.putStrNull()            // monitor_name
+	tb.putByte(paTagUsec)      // latency (8B)
+	tb.putBytes(buf[:])
+	tb.putStr(strView("module-alsa-card.c")) // driver
+	tb.putU32(0)                             // flags
+	tb.putProplist1(strView("device.api"), strView("alsa"))
+	tb.putByte(paTagUsec) // configured_latency
+	tb.putBytes(buf[:])
+	tb.putByte(paTagVolume) // base_volume (4B)
+	tb.putBytes(buf[:4])
+	tb.putU32(0)     // state
+	tb.putU32(65536) // n_volume_steps
+	tb.putU32(42)    // card
+	tb.putU32(1)     // n_ports = 1
+	tb.putStr(strView("analog-input-mic"))
+	tb.putStr(strView("Microphone"))
+	tb.putU32(8700)
+	tb.putStr(strView("analog-input-mic")) // active_port
+
+	// Device 1: monitor source (monitor_of_sink = 3 -> IsMonitor = true)
+	tb.putU32(8)
+	tb.putStr(strView("alsa_output.monitor"))
+	tb.putStr(strView("Monitor of Speakers"))
+	tb.putSampleSpecMonoS16(48000)
+	tb.putChannelMapMono()
+	tb.putU32(2)
+	tb.putCVolumeMono(paVolumeNorm)
+	tb.putBool(false)
+	tb.putU32(3) // monitor_of_sink != paInvalidIndex -> IsMonitor = true
+	tb.putStr(strView("alsa_output"))
+	tb.putByte(paTagUsec)
+	tb.putBytes(buf[:])
+	tb.putStr(strView("pipewire"))
+	tb.putU32(0)
+	tb.putProplist2(strView("a"), strView("1"), strView("b"), strView("2"))
+	tb.putByte(paTagUsec)
+	tb.putBytes(buf[:])
+	tb.putByte(paTagVolume)
+	tb.putBytes(buf[:4])
+	tb.putU32(0)
+	tb.putU32(65536)
+	tb.putU32(43)
+	tb.putU32(0)    // n_ports = 0
+	tb.putStrNull() // active_port
+
+	var devs [4]Device
+	n := paParseDeviceListReply(tb.data[:tb.pos], true, devs[:])
+	t.AssertEqUint(u64(n), 2, "parsed both sources from synthetic PulseAudio v16 reply")
+	t.AssertEqUint(u64(devs[0].Index), 7, "dev[0] index == 7")
+	t.Assert(!devs[0].IsMonitor, "dev[0] is physical mic (not monitor)")
+	t.Assert(string(devs[0].Desc[:devs[0].DescLen]) == "Built-in Digital Mic", "dev[0] description decoded")
+	t.AssertEqUint(u64(devs[1].Index), 8, "dev[1] index == 8")
+	t.Assert(devs[1].IsMonitor, "dev[1] is monitor source")
+	t.Assert(string(devs[1].Name[:devs[1].NameLen]) == "alsa_output.monitor", "dev[1] name decoded")
+}

@@ -1,0 +1,898 @@
+// Pure-FinCore Linux Audio Backend (`audio_linux.fc`)
+//
+// 100% pure FinCore, ZERO .so libraries, ZERO libc, ZERO GC!
+// Speaks PulseAudio / PipeWire Native Wire Protocol v16 directly over
+// Linux AF_UNIX sockets (`$XDG_RUNTIME_DIR/pulse/native`) via Syscall.Raw6.
+package audio on linux with FS, Env, Syscall, Div, Unsafe
+
+const (
+	// Linux x86-64 syscall numbers
+	paSysRead    u64 = 0
+	paSysWrite   u64 = 1
+	paSysClose   u64 = 3
+	paSysSocket  u64 = 41
+	paSysConnect u64 = 42
+	paSysGetUID  u64 = 102
+
+	paAfUnix      u64 = 1
+	paSockStream  u64 = 1
+	paSockCloexec u64 = 0x80000
+	paErrIntr     i64 = 4
+
+	linSysOpenAt u64 = 257
+	linAtFdCwd   u64 = 0xFFFFFFFFFFFFFF9C // -100
+	linORdOnly   u64 = 0
+	linOWrCreate u64 = 577 // O_WRONLY | O_CREAT | O_TRUNC
+	linFileMode  u64 = 0o644
+)
+
+// Stream represents an active pure-FinCore Linux AF_UNIX audio stream.
+type Stream struct {
+	fd       i32
+	channel  u32
+	nextTag  u32
+	credit   i64
+	isRecord bool
+	rxLen    usize
+	rxPos    usize
+	rxBuf    [4096]byte
+}
+
+// ---------------------------------------------------------------------------
+// Raw Linux socket I/O helpers
+
+func paWriteAll(sys Syscall, fd i32, buf const []byte) i64 with Div, Unsafe {
+	pos := usize(0)
+	for pos < len(buf) {
+		var ret i64 = 0
+		unsafe {
+			ret = sys.Raw6(paSysWrite, u64(fd), slicePtr(buf[pos:]), u64(len(buf)-pos), 0, 0, 0)
+		}
+		if ret < 0 {
+			if -ret == paErrIntr {
+				continue
+			}
+			return -ret
+		}
+		if ret == 0 {
+			return 5
+		}
+		pos += usize(ret)
+	}
+	return 0
+}
+
+func paReadExact(sys Syscall, fd i32, buf []byte) i64 with Div, Unsafe {
+	pos := usize(0)
+	for pos < len(buf) {
+		var ret i64 = 0
+		unsafe {
+			ret = sys.Raw6(paSysRead, u64(fd), slicePtr(buf[pos:]), u64(len(buf)-pos), 0, 0, 0)
+		}
+		if ret < 0 {
+			if -ret == paErrIntr {
+				continue
+			}
+			return -ret
+		}
+		if ret == 0 {
+			return 104
+		}
+		pos += usize(ret)
+	}
+	return 0
+}
+
+func paDiscardExact(sys Syscall, fd i32, total usize) i64 with Div, Unsafe {
+	var trash [1024]byte
+	rem := total
+	for rem > 0 {
+		n := rem
+		if n > len(trash) {
+			n = len(trash)
+		}
+		err := paReadExact(sys, fd, trash[:n])
+		if err != 0 {
+			return err
+		}
+		rem -= n
+	}
+	return 0
+}
+
+func paSendPacket(sys Syscall, fd i32, channel u32, payload const []byte) i64 with Div, Unsafe {
+	var hdr [20]byte
+	paPutU32BE(hdr[:], 0, u32(len(payload)))
+	paPutU32BE(hdr[:], 4, channel)
+	paPutU64BE(hdr[:], 8, 0)
+	paPutU32BE(hdr[:], 16, 0)
+	err := paWriteAll(sys, fd, hdr[:])
+	if err != 0 {
+		return err
+	}
+	if len(payload) > 0 {
+		return paWriteAll(sys, fd, payload)
+	}
+	return 0
+}
+
+func paReadControlReply(sys Syscall, fd i32, wantTag u32, outBuf []byte) (u32, usize, i64) with Div, Unsafe {
+	var hdr [20]byte
+	for {
+		err := paReadExact(sys, fd, hdr[:])
+		if err != 0 {
+			return 0, 0, err
+		}
+		pktLen := usize(paGetU32BE(hdr[:], 0))
+		pktCh := paGetU32BE(hdr[:], 4)
+		if pktCh != paCtrlChannel {
+			derr := paDiscardExact(sys, fd, pktLen)
+			if derr != 0 {
+				return 0, 0, derr
+			}
+			continue
+		}
+		readN := pktLen
+		if readN > len(outBuf) {
+			readN = len(outBuf)
+		}
+		if readN > 0 {
+			rerr := paReadExact(sys, fd, outBuf[:readN])
+			if rerr != 0 {
+				return 0, 0, rerr
+			}
+		}
+		if pktLen > readN {
+			derr := paDiscardExact(sys, fd, pktLen-readN)
+			if derr != 0 {
+				return 0, 0, derr
+			}
+		}
+		if readN < 10 || outBuf[0] != paTagU32 || outBuf[5] != paTagU32 {
+			continue
+		}
+		cmd := paGetU32BE(outBuf, 1)
+		tag := paGetU32BE(outBuf, 6)
+		if (cmd == paCmdReply || cmd == paCmdError || cmd == paCmdTimeout) && tag == wantTag {
+			return cmd, readN, 0
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Socket path & PulseAudio authentication
+
+func paBuildSocketPath(sys Syscall, env Env, dst []byte) usize with Unsafe {
+	p := usize(0)
+	if xdg, ok := env.GetEnv("XDG_RUNTIME_DIR"); ok && len(xdg) > 0 {
+		xb := strBytes(xdg)
+		for i := usize(0); i < len(xb) && p < len(dst)-16; i++ {
+			dst[p] = xb[i]
+			p++
+		}
+	} else {
+		var uid i64 = 1000
+		unsafe {
+			uid = sys.Raw6(paSysGetUID, 0, 0, 0, 0, 0, 0)
+		}
+		p += formatTo(dst[p:], "/run/user/%d", u64(uid))
+	}
+	suffix := strView("/pulse/native")
+	for i := usize(0); i < len(suffix) && p < len(dst)-1; i++ {
+		dst[p] = suffix[i]
+		p++
+	}
+	dst[p] = 0
+	return p
+}
+
+func paLoadCookie(fs FS, env Env, cookie []byte) {
+	for i := usize(0); i < len(cookie); i++ {
+		cookie[i] = 0
+	}
+	home, hasHome := env.GetEnv("HOME")
+	if !hasHome || len(home) == 0 {
+		return
+	}
+	hb := strBytes(home)
+	var path [224]byte
+	p := usize(0)
+	for i := usize(0); i < len(hb) && p < len(path)-32; i++ {
+		path[p] = hb[i]
+		p++
+	}
+	s1 := strView("/.config/pulse/cookie")
+	for i := usize(0); i < len(s1) && p < len(path); i++ {
+		path[p] = s1[i]
+		p++
+	}
+	if n, err := fs.ReadFileInto(string(path[:p]), cookie); err == nil && n == len(cookie) {
+		return
+	}
+	p = len(hb)
+	if p > len(path)-32 {
+		p = len(path) - 32
+	}
+	s2 := strView("/.pulse-cookie")
+	for i := usize(0); i < len(s2) && p < len(path); i++ {
+		path[p] = s2[i]
+		p++
+	}
+	_, _ = fs.ReadFileInto(string(path[:p]), cookie)
+}
+
+func paConnectAndAuth(sys Syscall, fs FS, env Env, appName string) (i32, i64) with Div, Unsafe {
+	var fd i64 = -1
+	unsafe {
+		fd = sys.Raw6(paSysSocket, paAfUnix, paSockStream|paSockCloexec, 0, 0, 0, 0)
+	}
+	if fd < 0 {
+		return -1, -fd
+	}
+
+	var addr [110]byte
+	addr[0] = 1
+	addr[1] = 0
+	var spath [108]byte
+	slen := paBuildSocketPath(sys, env, spath[:])
+	if slen > 107 {
+		slen = 107
+	}
+	for i := usize(0); i < slen; i++ {
+		addr[2+i] = spath[i]
+	}
+	addr[2+slen] = 0
+
+	var cres i64 = 0
+	unsafe {
+		cres = sys.Raw6(paSysConnect, u64(fd), slicePtr(addr[:]), u64(2+slen+1), 0, 0, 0)
+	}
+	if cres < 0 {
+		unsafe {
+			_ = sys.Raw6(paSysClose, u64(fd), 0, 0, 0, 0, 0)
+		}
+		return -1, -cres
+	}
+
+	var cookie [256]byte
+	paLoadCookie(fs, env, cookie[:])
+	var tb paTagBuf
+	tb.putU32(paCmdAuth)
+	tb.putU32(0)
+	tb.putU32(paProtoVersion)
+	tb.putArbitrary(cookie[:])
+	if serr := paSendPacket(sys, i32(fd), paCtrlChannel, tb.data[:tb.pos]); serr != 0 {
+		unsafe {
+			_ = sys.Raw6(paSysClose, u64(fd), 0, 0, 0, 0, 0)
+		}
+		return -1, serr
+	}
+
+	var reply [512]byte
+	rcmd, rlen, rerr := paReadControlReply(sys, i32(fd), 0, reply[:])
+	if rerr != 0 || rcmd != paCmdReply || rlen < 15 {
+		unsafe {
+			_ = sys.Raw6(paSysClose, u64(fd), 0, 0, 0, 0, 0)
+		}
+		if rerr != 0 {
+			return -1, rerr
+		}
+		return -1, 13
+	}
+
+	tb.pos = 0
+	tb.putU32(paCmdSetClientName)
+	tb.putU32(1)
+	tb.putProplist1(strView("application.name"), strView(appName))
+	if serr2 := paSendPacket(sys, i32(fd), paCtrlChannel, tb.data[:tb.pos]); serr2 != 0 {
+		unsafe {
+			_ = sys.Raw6(paSysClose, u64(fd), 0, 0, 0, 0, 0)
+		}
+		return -1, serr2
+	}
+	rcmd2, _, rerr2 := paReadControlReply(sys, i32(fd), 1, reply[:])
+	if rerr2 != 0 || rcmd2 != paCmdReply {
+		unsafe {
+			_ = sys.Raw6(paSysClose, u64(fd), 0, 0, 0, 0, 0)
+		}
+		if rerr2 != 0 {
+			return -1, rerr2
+		}
+		return -1, 5
+	}
+	return i32(fd), 0
+}
+
+// ---------------------------------------------------------------------------
+// Live Device Discovery (`GET_SOURCE_INFO_LIST` & `GET_SINK_INFO_LIST`)
+
+func ListDevices(list *DeviceList, sys Syscall, fs FS, env Env) i64 with Div, Unsafe {
+	list.NumSources = 0
+	list.NumSinks = 0
+	fd, err := paConnectAndAuth(sys, fs, env, "finc-audio")
+	if err != 0 {
+		return err
+	}
+
+	// PipeWire proplists are ~3 KB per node; 128 KB handles ~40 sources/sinks cleanly.
+	var reply [131072]byte
+	var tb paTagBuf
+	tb.putU32(paCmdGetSourceInfoList)
+	tb.putU32(2)
+	if serr := paSendPacket(sys, fd, paCtrlChannel, tb.data[:tb.pos]); serr == 0 {
+		rcmd, rlen, rerr := paReadControlReply(sys, fd, 2, reply[:])
+		if rerr == 0 && rcmd == paCmdReply {
+			list.NumSources = paParseDeviceListReply(reply[:rlen], true, list.Sources[:])
+		}
+	}
+
+	tb.pos = 0
+	tb.putU32(paCmdGetSinkInfoList)
+	tb.putU32(3)
+	if serr := paSendPacket(sys, fd, paCtrlChannel, tb.data[:tb.pos]); serr == 0 {
+		rcmd, rlen, rerr := paReadControlReply(sys, fd, 3, reply[:])
+		if rerr == 0 && rcmd == paCmdReply {
+			list.NumSinks = paParseDeviceListReply(reply[:rlen], false, list.Sinks[:])
+		}
+	}
+
+	unsafe {
+		_ = sys.Raw6(paSysClose, u64(fd), 0, 0, 0, 0, 0)
+	}
+	return 0
+}
+
+// ---------------------------------------------------------------------------
+// Record & Playback Streams
+
+func OpenRecord(
+	st *Stream,
+	sys Syscall,
+	fs FS,
+	env Env,
+	appName string,
+	streamName string,
+	rate u32,
+	fragBytes u32,
+) i64 with Div, Unsafe {
+	var empty [0]byte
+	return OpenRecordDev(st, sys, fs, env, appName, streamName, empty[:], rate, fragBytes)
+}
+
+func OpenRecordDev(
+	st *Stream,
+	sys Syscall,
+	fs FS,
+	env Env,
+	appName string,
+	streamName string,
+	devName const []byte,
+	rate u32,
+	fragBytes u32,
+) i64 with Div, Unsafe {
+	st.fd = -1
+	st.isRecord = true
+	st.rxLen = 0
+	st.rxPos = 0
+
+	fd, err := paConnectAndAuth(sys, fs, env, appName)
+	if err != 0 {
+		return err
+	}
+
+	var tb paTagBuf
+	tb.putU32(paCmdCreateRecordStream)
+	tb.putU32(2)
+	tb.putSampleSpecMonoS16(rate)
+	tb.putChannelMapMono()
+	tb.putU32(paInvalidIndex)
+	if len(devName) > 0 {
+		tb.putStr(devName)
+	} else {
+		tb.putStrNull()
+	}
+	tb.putU32(fragBytes * 4) // maxlength
+	tb.putBool(false)        // corked
+	tb.putU32(fragBytes)     // fragsize
+	// 9 booleans: peak_detect, no_remap, no_remix, fix_format, fix_rate, fix_channels, no_move, var_rate, adjust_latency
+	for i := usize(0); i < 8; i++ {
+		tb.putBool(false)
+	}
+	tb.putBool(true) // adjust_latency
+	tb.putProplist2(
+		strView("application.name"), strView(appName),
+		strView("media.name"), strView(streamName),
+	)
+	tb.putU32(paInvalidIndex)
+	tb.putBool(false)
+	tb.putBool(false)
+	tb.putBool(false)
+
+	if serr := paSendPacket(sys, fd, paCtrlChannel, tb.data[:tb.pos]); serr != 0 {
+		unsafe {
+			_ = sys.Raw6(paSysClose, u64(fd), 0, 0, 0, 0, 0)
+		}
+		return serr
+	}
+
+	var reply [512]byte
+	rcmd, rlen, rerr := paReadControlReply(sys, fd, 2, reply[:])
+	if rerr != 0 || rcmd != paCmdReply {
+		unsafe {
+			_ = sys.Raw6(paSysClose, u64(fd), 0, 0, 0, 0, 0)
+		}
+		if rerr != 0 {
+			return rerr
+		}
+		return 19
+	}
+	ch, ok := paReadTagU32At(reply[:rlen], 10)
+	if !ok {
+		unsafe {
+			_ = sys.Raw6(paSysClose, u64(fd), 0, 0, 0, 0, 0)
+		}
+		return 71
+	}
+
+	st.fd = fd
+	st.channel = ch
+	st.nextTag = 3
+	return 0
+}
+
+func OpenPlayback(
+	st *Stream,
+	sys Syscall,
+	fs FS,
+	env Env,
+	appName string,
+	streamName string,
+	rate u32,
+) i64 with Div, Unsafe {
+	var empty [0]byte
+	return OpenPlaybackDev(st, sys, fs, env, appName, streamName, empty[:], rate, rate/2)
+}
+
+func OpenPlaybackDev(
+	st *Stream,
+	sys Syscall,
+	fs FS,
+	env Env,
+	appName string,
+	streamName string,
+	devName const []byte,
+	rate u32,
+	tlengthBytes u32,
+) i64 with Div, Unsafe {
+	st.fd = -1
+	st.isRecord = false
+	st.rxLen = 0
+	st.rxPos = 0
+
+	fd, err := paConnectAndAuth(sys, fs, env, appName)
+	if err != 0 {
+		return err
+	}
+
+	var tb paTagBuf
+	tb.putU32(paCmdCreatePlaybackStream)
+	tb.putU32(2)
+	tb.putSampleSpecMonoS16(rate)
+	tb.putChannelMapMono()
+	tb.putU32(paInvalidIndex)
+	if len(devName) > 0 {
+		tb.putStr(devName)
+	} else {
+		tb.putStrNull()
+	}
+	tb.putU32(tlengthBytes * 4) // maxlength
+	tb.putBool(false)           // corked
+	tb.putU32(tlengthBytes)     // tlength
+	tb.putU32(tlengthBytes / 2) // prebuf
+	tb.putU32(tlengthBytes / 4) // minreq
+	tb.putU32(0)                // sync_id
+	tb.putCVolumeMono(paVolumeNorm)
+	// 9 booleans: no_remap, no_remix, fix_format, fix_rate, fix_channels, no_move, var_rate, muted, adjust_latency
+	for i := usize(0); i < 8; i++ {
+		tb.putBool(false)
+	}
+	tb.putBool(true) // adjust_latency
+	tb.putProplist2(
+		strView("application.name"), strView(appName),
+		strView("media.name"), strView(streamName),
+	)
+	for i := usize(0); i < 5; i++ {
+		tb.putBool(false)
+	}
+
+	if serr := paSendPacket(sys, fd, paCtrlChannel, tb.data[:tb.pos]); serr != 0 {
+		unsafe {
+			_ = sys.Raw6(paSysClose, u64(fd), 0, 0, 0, 0, 0)
+		}
+		return serr
+	}
+
+	var reply [512]byte
+	rcmd, rlen, rerr := paReadControlReply(sys, fd, 2, reply[:])
+	if rerr != 0 || rcmd != paCmdReply {
+		unsafe {
+			_ = sys.Raw6(paSysClose, u64(fd), 0, 0, 0, 0, 0)
+		}
+		if rerr != 0 {
+			return rerr
+		}
+		return 19
+	}
+	ch, ok1 := paReadTagU32At(reply[:rlen], 10)
+	missing, ok2 := paReadTagU32At(reply[:rlen], 20)
+	if !ok1 || !ok2 {
+		unsafe {
+			_ = sys.Raw6(paSysClose, u64(fd), 0, 0, 0, 0, 0)
+		}
+		return 71
+	}
+
+	st.fd = fd
+	st.channel = ch
+	st.credit = i64(missing)
+	st.nextTag = 3
+	return 0
+}
+
+func (s *Stream) ReadBytes(sys Syscall, dst []byte) i64 with Div, Unsafe {
+	if s.fd < 0 {
+		return 9
+	}
+	outPos := usize(0)
+	for outPos < len(dst) {
+		if s.rxPos < s.rxLen {
+			avail := s.rxLen - s.rxPos
+			need := len(dst) - outPos
+			take := avail
+			if take > need {
+				take = need
+			}
+			for i := usize(0); i < take; i++ {
+				dst[outPos+i] = s.rxBuf[s.rxPos+i]
+			}
+			s.rxPos += take
+			outPos += take
+			if s.rxPos >= s.rxLen {
+				s.rxPos = 0
+				s.rxLen = 0
+			}
+			continue
+		}
+
+		var hdr [20]byte
+		err := paReadExact(sys, s.fd, hdr[:])
+		if err != 0 {
+			return err
+		}
+		pktLen := usize(paGetU32BE(hdr[:], 0))
+		pktCh := paGetU32BE(hdr[:], 4)
+		if pktCh != s.channel {
+			derr := paDiscardExact(sys, s.fd, pktLen)
+			if derr != 0 {
+				return derr
+			}
+			continue
+		}
+
+		rem := pktLen
+		for rem > 0 {
+			if outPos < len(dst) {
+				need := len(dst) - outPos
+				take := rem
+				if take > need {
+					take = need
+				}
+				rerr := paReadExact(sys, s.fd, dst[outPos:outPos+take])
+				if rerr != 0 {
+					return rerr
+				}
+				outPos += take
+				rem -= take
+			} else {
+				capLeft := len(s.rxBuf) - s.rxLen
+				if capLeft == 0 {
+					derr := paDiscardExact(sys, s.fd, rem)
+					if derr != 0 {
+						return derr
+					}
+					rem = 0
+				} else {
+					take := rem
+					if take > capLeft {
+						take = capLeft
+					}
+					rerr := paReadExact(sys, s.fd, s.rxBuf[s.rxLen:s.rxLen+take])
+					if rerr != 0 {
+						return rerr
+					}
+					s.rxLen += take
+					rem -= take
+				}
+			}
+		}
+	}
+	return 0
+}
+
+func (s *Stream) ReadS16LE(sys Syscall, dst []i16) i64 with Div, Unsafe {
+	var chunk [512]byte
+	pos := usize(0)
+	for pos < len(dst) {
+		nSamples := len(dst) - pos
+		if nSamples > 256 {
+			nSamples = 256
+		}
+		err := s.ReadBytes(sys, chunk[:nSamples*2])
+		if err != 0 {
+			return err
+		}
+		for i := usize(0); i < nSamples; i++ {
+			lo := u16(chunk[i*2])
+			hi := u16(chunk[i*2+1])
+			dst[pos+i] = i16(lo | (hi << 8))
+		}
+		pos += nSamples
+	}
+	return 0
+}
+
+func (s *Stream) waitForPlaybackCredit(sys Syscall) i64 with Div, Unsafe {
+	var hdr [20]byte
+	var body [256]byte
+	for s.credit <= 0 {
+		err := paReadExact(sys, s.fd, hdr[:])
+		if err != 0 {
+			return err
+		}
+		pktLen := usize(paGetU32BE(hdr[:], 0))
+		pktCh := paGetU32BE(hdr[:], 4)
+		if pktCh != paCtrlChannel {
+			derr := paDiscardExact(sys, s.fd, pktLen)
+			if derr != 0 {
+				return derr
+			}
+			continue
+		}
+		readN := pktLen
+		if readN > len(body) {
+			readN = len(body)
+		}
+		if readN > 0 {
+			rerr := paReadExact(sys, s.fd, body[:readN])
+			if rerr != 0 {
+				return rerr
+			}
+		}
+		if pktLen > readN {
+			derr := paDiscardExact(sys, s.fd, pktLen-readN)
+			if derr != 0 {
+				return derr
+			}
+		}
+		if readN >= 20 {
+			cmd, ok0 := paReadTagU32At(body[:readN], 0)
+			ch, ok2 := paReadTagU32At(body[:readN], 10)
+			reqBytes, ok3 := paReadTagU32At(body[:readN], 15)
+			if ok0 && ok2 && ok3 && cmd == paCmdRequest && ch == s.channel {
+				s.credit += i64(reqBytes)
+			}
+		}
+	}
+	return 0
+}
+
+func (s *Stream) WriteBytes(sys Syscall, src const []byte) i64 with Div, Unsafe {
+	if s.fd < 0 {
+		return 9
+	}
+	pos := usize(0)
+	for pos < len(src) {
+		if s.credit <= 0 {
+			werr := s.waitForPlaybackCredit(sys)
+			if werr != 0 {
+				return werr
+			}
+		}
+		rem := len(src) - pos
+		toSend := rem
+		if i64(toSend) > s.credit {
+			toSend = usize(s.credit)
+		}
+		if toSend > 2048 {
+			toSend = 2048
+		}
+		if toSend > 1 && (toSend&1) != 0 {
+			toSend--
+		}
+		if serr := paSendPacket(sys, s.fd, s.channel, src[pos:pos+toSend]); serr != 0 {
+			return serr
+		}
+		s.credit -= i64(toSend)
+		pos += toSend
+	}
+	return 0
+}
+
+func (s *Stream) WriteS16LE(sys Syscall, src const []i16) i64 with Div, Unsafe {
+	var chunk [512]byte
+	pos := usize(0)
+	for pos < len(src) {
+		nSamples := len(src) - pos
+		if nSamples > 256 {
+			nSamples = 256
+		}
+		for i := usize(0); i < nSamples; i++ {
+			v := u16(src[pos+i])
+			chunk[i*2] = byte(v & 0xFF)
+			chunk[i*2+1] = byte((v >> 8) & 0xFF)
+		}
+		err := s.WriteBytes(sys, chunk[:nSamples*2])
+		if err != 0 {
+			return err
+		}
+		pos += nSamples
+	}
+	return 0
+}
+
+func (s *Stream) Drain(sys Syscall) i64 with Div, Unsafe {
+	if s.fd < 0 || s.isRecord {
+		return 0
+	}
+	tag := s.nextTag
+	s.nextTag++
+	var tb paTagBuf
+	tb.putU32(paCmdDrainPlaybackStream)
+	tb.putU32(tag)
+	tb.putU32(s.channel)
+	serr := paSendPacket(sys, s.fd, paCtrlChannel, tb.data[:tb.pos])
+	if serr != 0 {
+		return serr
+	}
+	var reply [256]byte
+	rcmd, _, rerr := paReadControlReply(sys, s.fd, tag, reply[:])
+	if rerr != 0 {
+		return rerr
+	}
+	if rcmd != paCmdReply {
+		return 5
+	}
+	return 0
+}
+
+func (s *Stream) Close(sys Syscall) with Div, Unsafe {
+	if s.fd < 0 {
+		return
+	}
+	tag := s.nextTag
+	s.nextTag++
+	var tb paTagBuf
+	if s.isRecord {
+		tb.putU32(paCmdDeleteRecordStream)
+	} else {
+		tb.putU32(paCmdDeletePlaybackStream)
+	}
+	tb.putU32(tag)
+	tb.putU32(s.channel)
+	_ = paSendPacket(sys, s.fd, paCtrlChannel, tb.data[:tb.pos])
+	unsafe {
+		_ = sys.Raw6(paSysClose, u64(s.fd), 0, 0, 0, 0, 0)
+	}
+	s.fd = -1
+}
+
+// ---------------------------------------------------------------------------
+// Zero-allocation streaming file I/O (Linux x86-64 openat/read/write/close)
+
+type StreamFile struct {
+	fd i64
+}
+
+func StreamFileCreate(sf *StreamFile, sys Syscall, path string) i64 with Unsafe {
+	sf.fd = -1
+	var cpath [256]byte
+	pb := strBytes(path)
+	n := len(pb)
+	if n >= 255 {
+		n = 255
+	}
+	for i := usize(0); i < n; i++ {
+		cpath[i] = pb[i]
+	}
+	cpath[n] = 0
+	var ret i64 = 0
+	unsafe {
+		ret = sys.Raw6(linSysOpenAt, linAtFdCwd, slicePtr(cpath[:]), linOWrCreate, linFileMode, 0, 0)
+	}
+	if ret < 0 {
+		return -ret
+	}
+	sf.fd = ret
+	return 0
+}
+
+func StreamFileOpenRead(sf *StreamFile, sys Syscall, path string) i64 with Unsafe {
+	sf.fd = -1
+	var cpath [256]byte
+	pb := strBytes(path)
+	n := len(pb)
+	if n >= 255 {
+		n = 255
+	}
+	for i := usize(0); i < n; i++ {
+		cpath[i] = pb[i]
+	}
+	cpath[n] = 0
+	var ret i64 = 0
+	unsafe {
+		ret = sys.Raw6(linSysOpenAt, linAtFdCwd, slicePtr(cpath[:]), linORdOnly, 0, 0, 0)
+	}
+	if ret < 0 {
+		return -ret
+	}
+	sf.fd = ret
+	return 0
+}
+
+func (sf *StreamFile) WriteBytes(sys Syscall, data const []byte) i64 with Div, Unsafe {
+	if sf.fd < 0 {
+		return 9
+	}
+	pos := usize(0)
+	for pos < len(data) {
+		var ret i64 = 0
+		unsafe {
+			ret = sys.Raw6(paSysWrite, u64(sf.fd), slicePtr(data[pos:]), u64(len(data)-pos), 0, 0, 0)
+		}
+		if ret < 0 {
+			if -ret == paErrIntr {
+				continue
+			}
+			return -ret
+		}
+		if ret == 0 {
+			return 5
+		}
+		pos += usize(ret)
+	}
+	return 0
+}
+
+func (sf *StreamFile) ReadBytes(sys Syscall, dst []byte) (usize, i64) with Div, Unsafe {
+	if sf.fd < 0 {
+		return 0, 9
+	}
+	pos := usize(0)
+	for pos < len(dst) {
+		var ret i64 = 0
+		unsafe {
+			ret = sys.Raw6(paSysRead, u64(sf.fd), slicePtr(dst[pos:]), u64(len(dst)-pos), 0, 0, 0)
+		}
+		if ret < 0 {
+			if -ret == paErrIntr {
+				continue
+			}
+			return pos, -ret
+		}
+		if ret == 0 {
+			break
+		}
+		pos += usize(ret)
+	}
+	return pos, 0
+}
+
+func (sf *StreamFile) Close(sys Syscall) with Unsafe {
+	if sf.fd < 0 {
+		return
+	}
+	unsafe {
+		_ = sys.Raw6(paSysClose, u64(sf.fd), 0, 0, 0, 0, 0)
+	}
+	sf.fd = -1
+}
