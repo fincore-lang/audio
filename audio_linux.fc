@@ -165,7 +165,7 @@ func paReadControlReply(sys Syscall, fd i32, wantTag u32, outBuf []byte) (u32, u
 func paBuildSocketPath(sys Syscall, env Env, dst []byte) usize with Unsafe {
 	p := usize(0)
 	if xdg, ok := env.GetEnv("XDG_RUNTIME_DIR"); ok && len(xdg) > 0 {
-		xb := strBytes(xdg)
+		xb := strView(xdg)
 		for i := usize(0); i < len(xb) && p < len(dst)-16; i++ {
 			dst[p] = xb[i]
 			p++
@@ -194,7 +194,7 @@ func paLoadCookie(fs FS, env Env, cookie []byte) {
 	if !hasHome || len(home) == 0 {
 		return
 	}
-	hb := strBytes(home)
+	hb := strView(home)
 	var path [224]byte
 	p := usize(0)
 	for i := usize(0); i < len(hb) && p < len(path)-32; i++ {
@@ -796,7 +796,7 @@ type StreamFile struct {
 func StreamFileCreate(sf *StreamFile, sys Syscall, path string) i64 with Unsafe {
 	sf.fd = -1
 	var cpath [256]byte
-	pb := strBytes(path)
+	pb := strView(path)
 	n := len(pb)
 	if n >= 255 {
 		n = 255
@@ -819,7 +819,7 @@ func StreamFileCreate(sf *StreamFile, sys Syscall, path string) i64 with Unsafe 
 func StreamFileOpenRead(sf *StreamFile, sys Syscall, path string) i64 with Unsafe {
 	sf.fd = -1
 	var cpath [256]byte
-	pb := strBytes(path)
+	pb := strView(path)
 	n := len(pb)
 	if n >= 255 {
 		n = 255
