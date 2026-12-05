@@ -640,7 +640,7 @@ func StreamFileCreate(sf *StreamFile, sys Syscall, path string) i64 with Unsafe 
 	_ = sys
 	sf.h = 0
 	var cpath [256]byte
-	pb := strView(path)
+	pb := const []byte(path)
 	n := len(pb)
 	if n >= 255 {
 		n = 255
@@ -664,7 +664,7 @@ func StreamFileOpenRead(sf *StreamFile, sys Syscall, path string) i64 with Unsaf
 	_ = sys
 	sf.h = 0
 	var cpath [256]byte
-	pb := strView(path)
+	pb := const []byte(path)
 	n := len(pb)
 	if n >= 255 {
 		n = 255

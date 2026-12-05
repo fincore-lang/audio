@@ -20,8 +20,8 @@ func TestPulseWireCodecAndDeviceListParse(t *testing.T) with Div {
 
 	// Device 0: real microphone (monitor_of_sink = paInvalidIndex)
 	tb.putU32(7)
-	tb.putStr(strView("alsa_input.pci-0000_00_1f.3.pro-input-7"))
-	tb.putStr(strView("Built-in Digital Mic"))
+	tb.putStr(const []byte("alsa_input.pci-0000_00_1f.3.pro-input-7"))
+	tb.putStr(const []byte("Built-in Digital Mic"))
 	tb.putSampleSpecMonoS16(16000)
 	tb.putChannelMapMono()
 	tb.putU32(1) // owner_module
@@ -31,9 +31,9 @@ func TestPulseWireCodecAndDeviceListParse(t *testing.T) with Div {
 	tb.putStrNull()            // monitor_name
 	tb.putByte(paTagUsec)      // latency (8B)
 	tb.putBytes(buf[:])
-	tb.putStr(strView("module-alsa-card.c")) // driver
+	tb.putStr(const []byte("module-alsa-card.c")) // driver
 	tb.putU32(0)                             // flags
-	tb.putProplist1(strView("device.api"), strView("alsa"))
+	tb.putProplist1(const []byte("device.api"), const []byte("alsa"))
 	tb.putByte(paTagUsec) // configured_latency
 	tb.putBytes(buf[:])
 	tb.putByte(paTagVolume) // base_volume (4B)
@@ -42,27 +42,27 @@ func TestPulseWireCodecAndDeviceListParse(t *testing.T) with Div {
 	tb.putU32(65536) // n_volume_steps
 	tb.putU32(42)    // card
 	tb.putU32(1)     // n_ports = 1
-	tb.putStr(strView("analog-input-mic"))
-	tb.putStr(strView("Microphone"))
+	tb.putStr(const []byte("analog-input-mic"))
+	tb.putStr(const []byte("Microphone"))
 	tb.putU32(8700)
-	tb.putStr(strView("analog-input-mic")) // active_port
+	tb.putStr(const []byte("analog-input-mic")) // active_port
 
 	// Device 1: monitor source (monitor_of_sink = 3 -> IsMonitor = true)
 	tb.putU32(8)
-	tb.putStr(strView("alsa_output.monitor"))
-	tb.putStr(strView("Monitor of Speakers"))
+	tb.putStr(const []byte("alsa_output.monitor"))
+	tb.putStr(const []byte("Monitor of Speakers"))
 	tb.putSampleSpecMonoS16(48000)
 	tb.putChannelMapMono()
 	tb.putU32(2)
 	tb.putCVolumeMono(paVolumeNorm)
 	tb.putBool(false)
 	tb.putU32(3) // monitor_of_sink != paInvalidIndex -> IsMonitor = true
-	tb.putStr(strView("alsa_output"))
+	tb.putStr(const []byte("alsa_output"))
 	tb.putByte(paTagUsec)
 	tb.putBytes(buf[:])
-	tb.putStr(strView("pipewire"))
+	tb.putStr(const []byte("pipewire"))
 	tb.putU32(0)
-	tb.putProplist2(strView("a"), strView("1"), strView("b"), strView("2"))
+	tb.putProplist2(const []byte("a"), const []byte("1"), const []byte("b"), const []byte("2"))
 	tb.putByte(paTagUsec)
 	tb.putBytes(buf[:])
 	tb.putByte(paTagVolume)

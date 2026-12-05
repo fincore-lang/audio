@@ -165,7 +165,7 @@ func paReadControlReply(sys Syscall, fd i32, wantTag u32, outBuf []byte) (u32, u
 func paBuildSocketPath(sys Syscall, env Env, dst []byte) usize with Unsafe {
 	p := usize(0)
 	if xdg, ok := env.GetEnv("XDG_RUNTIME_DIR"); ok && len(xdg) > 0 {
-		xb := strView(xdg)
+		xb := const []byte(xdg)
 		for i := usize(0); i < len(xb) && p < len(dst)-16; i++ {
 			dst[p] = xb[i]
 			p++
@@ -177,7 +177,7 @@ func paBuildSocketPath(sys Syscall, env Env, dst []byte) usize with Unsafe {
 		}
 		p += formatTo(dst[p:], "/run/user/%d", u64(uid))
 	}
-	suffix := strView("/pulse/native")
+	suffix := const []byte("/pulse/native")
 	for i := usize(0); i < len(suffix) && p < len(dst)-1; i++ {
 		dst[p] = suffix[i]
 		p++
@@ -194,14 +194,14 @@ func paLoadCookie(fs FS, env Env, cookie []byte) {
 	if !hasHome || len(home) == 0 {
 		return
 	}
-	hb := strView(home)
+	hb := const []byte(home)
 	var path [224]byte
 	p := usize(0)
 	for i := usize(0); i < len(hb) && p < len(path)-32; i++ {
 		path[p] = hb[i]
 		p++
 	}
-	s1 := strView("/.config/pulse/cookie")
+	s1 := const []byte("/.config/pulse/cookie")
 	for i := usize(0); i < len(s1) && p < len(path); i++ {
 		path[p] = s1[i]
 		p++
@@ -213,7 +213,7 @@ func paLoadCookie(fs FS, env Env, cookie []byte) {
 	if p > len(path)-32 {
 		p = len(path) - 32
 	}
-	s2 := strView("/.pulse-cookie")
+	s2 := const []byte("/.pulse-cookie")
 	for i := usize(0); i < len(s2) && p < len(path); i++ {
 		path[p] = s2[i]
 		p++
@@ -283,7 +283,7 @@ func paConnectAndAuth(sys Syscall, fs FS, env Env, appName string) (i32, i64) wi
 	tb.pos = 0
 	tb.putU32(paCmdSetClientName)
 	tb.putU32(1)
-	tb.putProplist1(strView("application.name"), strView(appName))
+	tb.putProplist1(const []byte("application.name"), const []byte(appName))
 	if serr2 := paSendPacket(sys, i32(fd), paCtrlChannel, tb.data[:tb.pos]); serr2 != 0 {
 		unsafe {
 			_ = sys.Raw6(paSysClose, u64(fd), 0, 0, 0, 0, 0)
@@ -400,8 +400,8 @@ func OpenRecordDev(
 	}
 	tb.putBool(true) // adjust_latency
 	tb.putProplist2(
-		strView("application.name"), strView(appName),
-		strView("media.name"), strView(streamName),
+		const []byte("application.name"), const []byte(appName),
+		const []byte("media.name"), const []byte(streamName),
 	)
 	tb.putU32(paInvalidIndex)
 	tb.putBool(false)
@@ -498,8 +498,8 @@ func OpenPlaybackDev(
 	}
 	tb.putBool(true) // adjust_latency
 	tb.putProplist2(
-		strView("application.name"), strView(appName),
-		strView("media.name"), strView(streamName),
+		const []byte("application.name"), const []byte(appName),
+		const []byte("media.name"), const []byte(streamName),
 	)
 	for i := usize(0); i < 5; i++ {
 		tb.putBool(false)
@@ -796,7 +796,7 @@ type StreamFile struct {
 func StreamFileCreate(sf *StreamFile, sys Syscall, path string) i64 with Unsafe {
 	sf.fd = -1
 	var cpath [256]byte
-	pb := strView(path)
+	pb := const []byte(path)
 	n := len(pb)
 	if n >= 255 {
 		n = 255
@@ -819,7 +819,7 @@ func StreamFileCreate(sf *StreamFile, sys Syscall, path string) i64 with Unsafe 
 func StreamFileOpenRead(sf *StreamFile, sys Syscall, path string) i64 with Unsafe {
 	sf.fd = -1
 	var cpath [256]byte
-	pb := strView(path)
+	pb := const []byte(path)
 	n := len(pb)
 	if n >= 255 {
 		n = 255
