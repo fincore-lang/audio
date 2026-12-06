@@ -6,7 +6,7 @@
 //              Linux AF_UNIX sockets (0 .so, 0 libc, 100% static ELF64).
 //   - Windows: Native winmm.dll (waveIn/waveOut 4-buffer ring + CALLBACK_EVENT)
 //              and kernel32.dll (0 MinGW, 0 msvcrt/ucrt).
-package audio with FS, Env, Syscall, Div, Unsafe
+package audio with FS, Env, Syscall, Guarded, Unsafe
 
 const (
 	MaxDevices    usize = 32

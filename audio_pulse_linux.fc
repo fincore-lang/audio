@@ -1,6 +1,6 @@
 // Package audio — Pure-FinCore PulseAudio / PipeWire Native Wire Protocol v16
 // TagStruct codec and device-list parser (Linux backend).
-package audio on linux with FS, Env, Syscall, Div, Unsafe
+package audio on linux with FS, Env, Syscall, Guarded, Unsafe
 
 const (
 	// PulseAudio Native Protocol v16 wire constants
@@ -220,7 +220,7 @@ func paDecStr(buf const []byte, pos *usize, dst []byte) (usize, bool) {
 	return 0, false
 }
 
-func paSkipTag(buf const []byte, pos *usize) bool with Div {
+func paSkipTag(buf const []byte, pos *usize) bool {
 	p := *pos
 	if p >= len(buf) {
 		return false
@@ -307,7 +307,7 @@ func paSkipTag(buf const []byte, pos *usize) bool with Div {
 		return true
 	}
 	if tag == paTagProplist {
-		for p < len(buf) {
+		for step := usize(0); step < len(buf) && p < len(buf); step++ {
 			if buf[p] == paTagStringNull {
 				*pos = p + 1
 				return true
@@ -344,10 +344,10 @@ func paSkipTag(buf const []byte, pos *usize) bool with Div {
 	return false
 }
 
-func paParseDeviceListReply(buf const []byte, isSource bool, out []Device) usize with Div {
+func paParseDeviceListReply(buf const []byte, isSource bool, out []Device) usize {
 	count := usize(0)
 	pos := usize(10) // skip cmd(5) + tag(5)
-	for pos < len(buf) && count < len(out) {
+	for step := usize(0); step < len(out) && pos < len(buf) && count < len(out); step++ {
 		idx, ok0 := paDecU32(buf, &pos)
 		if !ok0 {
 			break

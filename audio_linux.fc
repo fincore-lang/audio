@@ -3,7 +3,7 @@
 // 100% pure FinCore, ZERO .so libraries, ZERO libc, ZERO GC!
 // Speaks PulseAudio / PipeWire Native Wire Protocol v16 directly over
 // Linux AF_UNIX sockets (`$XDG_RUNTIME_DIR/pulse/native`) via Syscall.Raw6.
-package audio on linux with FS, Env, Syscall, Div, Unsafe
+package audio on linux with FS, Env, Syscall, Guarded, Unsafe
 
 const (
 	// Linux x86-64 syscall numbers
@@ -41,7 +41,7 @@ type Stream struct {
 // ---------------------------------------------------------------------------
 // Raw Linux socket I/O helpers
 
-func paWriteAll(sys Syscall, fd i32, buf const []byte) i64 with Div, Unsafe {
+func paWriteAll(sys Syscall, fd i32, buf const []byte) i64 with Guarded, Unsafe {
 	pos := usize(0)
 	for pos < len(buf) {
 		var ret i64 = 0
@@ -62,7 +62,7 @@ func paWriteAll(sys Syscall, fd i32, buf const []byte) i64 with Div, Unsafe {
 	return 0
 }
 
-func paReadExact(sys Syscall, fd i32, buf []byte) i64 with Div, Unsafe {
+func paReadExact(sys Syscall, fd i32, buf []byte) i64 with Guarded, Unsafe {
 	pos := usize(0)
 	for pos < len(buf) {
 		var ret i64 = 0
@@ -83,7 +83,7 @@ func paReadExact(sys Syscall, fd i32, buf []byte) i64 with Div, Unsafe {
 	return 0
 }
 
-func paDiscardExact(sys Syscall, fd i32, total usize) i64 with Div, Unsafe {
+func paDiscardExact(sys Syscall, fd i32, total usize) i64 with Guarded, Unsafe {
 	var trash [1024]byte
 	rem := total
 	for rem > 0 {
@@ -100,7 +100,7 @@ func paDiscardExact(sys Syscall, fd i32, total usize) i64 with Div, Unsafe {
 	return 0
 }
 
-func paSendPacket(sys Syscall, fd i32, channel u32, payload const []byte) i64 with Div, Unsafe {
+func paSendPacket(sys Syscall, fd i32, channel u32, payload const []byte) i64 with Guarded, Unsafe {
 	var hdr [20]byte
 	paPutU32BE(hdr[:], 0, u32(len(payload)))
 	paPutU32BE(hdr[:], 4, channel)
@@ -116,7 +116,7 @@ func paSendPacket(sys Syscall, fd i32, channel u32, payload const []byte) i64 wi
 	return 0
 }
 
-func paReadControlReply(sys Syscall, fd i32, wantTag u32, outBuf []byte) (u32, usize, i64) with Div, Unsafe {
+func paReadControlReply(sys Syscall, fd i32, wantTag u32, outBuf []byte) (u32, usize, i64) with Guarded, Unsafe {
 	var hdr [20]byte
 	for {
 		err := paReadExact(sys, fd, hdr[:])
@@ -221,7 +221,7 @@ func paLoadCookie(fs FS, env Env, cookie []byte) {
 	_, _ = fs.ReadFileInto(string(path[:p]), cookie)
 }
 
-func paConnectAndAuth(sys Syscall, fs FS, env Env, appName string) (i32, i64) with Div, Unsafe {
+func paConnectAndAuth(sys Syscall, fs FS, env Env, appName string) (i32, i64) with Guarded, Unsafe {
 	var fd i64 = -1
 	unsafe {
 		fd = sys.Raw6(paSysSocket, paAfUnix, paSockStream|paSockCloexec, 0, 0, 0, 0)
@@ -306,7 +306,7 @@ func paConnectAndAuth(sys Syscall, fs FS, env Env, appName string) (i32, i64) wi
 // ---------------------------------------------------------------------------
 // Live Device Discovery (`GET_SOURCE_INFO_LIST` & `GET_SINK_INFO_LIST`)
 
-func ListDevices(list *DeviceList, sys Syscall, fs FS, env Env) i64 with Div, Unsafe {
+func ListDevices(list *DeviceList, sys Syscall, fs FS, env Env) i64 with Guarded, Unsafe {
 	list.NumSources = 0
 	list.NumSinks = 0
 	fd, err := paConnectAndAuth(sys, fs, env, "finc-audio")
@@ -354,7 +354,7 @@ func OpenRecord(
 	streamName string,
 	rate u32,
 	fragBytes u32,
-) i64 with Div, Unsafe {
+) i64 with Guarded, Unsafe {
 	var empty [0]byte
 	return OpenRecordDev(st, sys, fs, env, appName, streamName, empty[:], rate, fragBytes)
 }
@@ -369,7 +369,7 @@ func OpenRecordDev(
 	devName const []byte,
 	rate u32,
 	fragBytes u32,
-) i64 with Div, Unsafe {
+) i64 with Guarded, Unsafe {
 	st.fd = -1
 	st.isRecord = true
 	st.rxLen = 0
@@ -448,7 +448,7 @@ func OpenPlayback(
 	appName string,
 	streamName string,
 	rate u32,
-) i64 with Div, Unsafe {
+) i64 with Guarded, Unsafe {
 	var empty [0]byte
 	return OpenPlaybackDev(st, sys, fs, env, appName, streamName, empty[:], rate, rate/2)
 }
@@ -463,7 +463,7 @@ func OpenPlaybackDev(
 	devName const []byte,
 	rate u32,
 	tlengthBytes u32,
-) i64 with Div, Unsafe {
+) i64 with Guarded, Unsafe {
 	st.fd = -1
 	st.isRecord = false
 	st.rxLen = 0
@@ -539,30 +539,29 @@ func OpenPlaybackDev(
 	return 0
 }
 
-func (s *Stream) ReadBytes(sys Syscall, dst []byte) i64 with Div, Unsafe {
+func (s *Stream) ReadBytes(sys Syscall, dst []byte) i64 with Guarded, Unsafe {
 	if s.fd < 0 {
 		return 9
 	}
 	outPos := usize(0)
-	for outPos < len(dst) {
-		if s.rxPos < s.rxLen {
-			avail := s.rxLen - s.rxPos
-			need := len(dst) - outPos
-			take := avail
-			if take > need {
-				take = need
-			}
-			for i := usize(0); i < take; i++ {
-				dst[outPos+i] = s.rxBuf[s.rxPos+i]
-			}
-			s.rxPos += take
-			outPos += take
-			if s.rxPos >= s.rxLen {
-				s.rxPos = 0
-				s.rxLen = 0
-			}
-			continue
+	if s.rxPos < s.rxLen && outPos < len(dst) {
+		avail := s.rxLen - s.rxPos
+		need := len(dst) - outPos
+		take := avail
+		if take > need {
+			take = need
 		}
+		for i := usize(0); i < take; i++ {
+			dst[outPos+i] = s.rxBuf[s.rxPos+i]
+		}
+		s.rxPos += take
+		outPos += take
+		if s.rxPos >= s.rxLen {
+			s.rxPos = 0
+			s.rxLen = 0
+		}
+	}
+	for outPos < len(dst) {
 
 		var hdr [20]byte
 		err := paReadExact(sys, s.fd, hdr[:])
@@ -619,7 +618,7 @@ func (s *Stream) ReadBytes(sys Syscall, dst []byte) i64 with Div, Unsafe {
 	return 0
 }
 
-func (s *Stream) ReadS16LE(sys Syscall, dst []i16) i64 with Div, Unsafe {
+func (s *Stream) ReadS16LE(sys Syscall, dst []i16) i64 with Guarded, Unsafe {
 	var chunk [512]byte
 	pos := usize(0)
 	for pos < len(dst) {
@@ -641,7 +640,7 @@ func (s *Stream) ReadS16LE(sys Syscall, dst []i16) i64 with Div, Unsafe {
 	return 0
 }
 
-func (s *Stream) waitForPlaybackCredit(sys Syscall) i64 with Div, Unsafe {
+func (s *Stream) waitForPlaybackCredit(sys Syscall) i64 with Guarded, Unsafe {
 	var hdr [20]byte
 	var body [256]byte
 	for s.credit <= 0 {
@@ -686,7 +685,7 @@ func (s *Stream) waitForPlaybackCredit(sys Syscall) i64 with Div, Unsafe {
 	return 0
 }
 
-func (s *Stream) WriteBytes(sys Syscall, src const []byte) i64 with Div, Unsafe {
+func (s *Stream) WriteBytes(sys Syscall, src const []byte) i64 with Guarded, Unsafe {
 	if s.fd < 0 {
 		return 9
 	}
@@ -718,7 +717,7 @@ func (s *Stream) WriteBytes(sys Syscall, src const []byte) i64 with Div, Unsafe 
 	return 0
 }
 
-func (s *Stream) WriteS16LE(sys Syscall, src const []i16) i64 with Div, Unsafe {
+func (s *Stream) WriteS16LE(sys Syscall, src const []i16) i64 with Guarded, Unsafe {
 	var chunk [512]byte
 	pos := usize(0)
 	for pos < len(src) {
@@ -740,7 +739,7 @@ func (s *Stream) WriteS16LE(sys Syscall, src const []i16) i64 with Div, Unsafe {
 	return 0
 }
 
-func (s *Stream) Drain(sys Syscall) i64 with Div, Unsafe {
+func (s *Stream) Drain(sys Syscall) i64 with Guarded, Unsafe {
 	if s.fd < 0 || s.isRecord {
 		return 0
 	}
@@ -765,7 +764,7 @@ func (s *Stream) Drain(sys Syscall) i64 with Div, Unsafe {
 	return 0
 }
 
-func (s *Stream) Close(sys Syscall) with Div, Unsafe {
+func (s *Stream) Close(sys Syscall) with Guarded, Unsafe {
 	if s.fd < 0 {
 		return
 	}
@@ -839,7 +838,7 @@ func StreamFileOpenRead(sf *StreamFile, sys Syscall, path string) i64 with Unsaf
 	return 0
 }
 
-func (sf *StreamFile) WriteBytes(sys Syscall, data const []byte) i64 with Div, Unsafe {
+func (sf *StreamFile) WriteBytes(sys Syscall, data const []byte) i64 with Guarded, Unsafe {
 	if sf.fd < 0 {
 		return 9
 	}
@@ -863,7 +862,7 @@ func (sf *StreamFile) WriteBytes(sys Syscall, data const []byte) i64 with Div, U
 	return 0
 }
 
-func (sf *StreamFile) ReadBytes(sys Syscall, dst []byte) (usize, i64) with Div, Unsafe {
+func (sf *StreamFile) ReadBytes(sys Syscall, dst []byte) (usize, i64) with Guarded, Unsafe {
 	if sf.fd < 0 {
 		return 0, 9
 	}

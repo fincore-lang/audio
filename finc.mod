@@ -1,3 +1,3 @@
 module github.com/fincore-lang/audio
 
-finc 0.31.0
+finc 0.36.0

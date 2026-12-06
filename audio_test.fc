@@ -1,10 +1,10 @@
-package audio on linux with FS, Env, Syscall, Div, Unsafe
+package audio on linux with FS, Env, Syscall, Guarded, Unsafe
 
 import (
 	"std/testing"
 )
 
-func TestPulseWireCodecAndDeviceListParse(t *testing.T) with Div {
+func TestPulseWireCodecAndDeviceListParse(t *testing.T) {
 	// 1. Big-endian u32/u64 round-trip
 	var buf [8]byte
 	paPutU32BE(buf[:], 0, 0x12345678)

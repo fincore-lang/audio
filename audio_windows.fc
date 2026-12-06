@@ -3,7 +3,7 @@
 // Zero-MinGW, zero external DLLs, zero C runtime (`msvcrt`/`ucrt`), zero GC!
 // Uses Windows' built-in OS system DLLs (`winmm.dll` WaveIn/WaveOut + `kernel32.dll`
 // kernel Events) directly through FinCore's native PE32+ `.idata` IAT linker.
-package audio on windows with FS, Env, Syscall, Div, Unsafe
+package audio on windows with FS, Env, Syscall, Guarded, Unsafe
 
 const (
 	winWaveMapper    u32   = 0xFFFFFFFF
@@ -35,11 +35,11 @@ type WinWaveHdr struct {
 }
 
 extern "CreateEventA" func winCreateEventA(sec u64, manualReset i32, initialState i32, name u64) u64
-extern "WaitForSingleObject" func winWaitForSingleObject(hObj u64, ms u32) u32
+extern "WaitForSingleObject" func winWaitForSingleObject(hObj u64, ms u32) u32 with Guarded
 extern "CloseHandle" func winCloseHandle(hObj u64) i32
 extern "CreateFileA" func winCreateFileA(name u64, access u32, share u32, sec u64, disp u32, flags u32, tmpl u64) u64
-extern "WriteFile" func winWriteFile(h u64, buf u64, n u32, written *u32, ov u64) i32
-extern "ReadFile" func winReadFile(h u64, buf u64, n u32, got *u32, ov u64) i32
+extern "WriteFile" func winWriteFile(h u64, buf u64, n u32, written *u32, ov u64) i32 with Guarded
+extern "ReadFile" func winReadFile(h u64, buf u64, n u32, got *u32, ov u64) i32 with Guarded
 
 extern "winmm$waveInGetNumDevs" func winWaveInGetNumDevs() u32
 extern "winmm$waveInGetDevCapsA" func winWaveInGetDevCapsA(devID u64, caps u64, sz u32) u32
@@ -417,13 +417,13 @@ func OpenPlaybackDev(
 	return 0
 }
 
-func (s *Stream) ReadS16LE(sys Syscall, dst []i16) i64 with Div, Unsafe {
+func (s *Stream) ReadS16LE(sys Syscall, dst []i16) i64 with Guarded, Unsafe {
 	_ = sys
 	if s.hWave == 0 {
 		return 9
 	}
 	pos := usize(0)
-	for pos < len(dst) {
+	for step := usize(0); step < len(dst) && pos < len(dst); step++ {
 		idx := s.cur
 		for (s.hdrs[idx].DwFlags & winWhdrDone) == 0 {
 			var wr u32 = 0
@@ -483,13 +483,13 @@ func (s *Stream) ReadS16LE(sys Syscall, dst []i16) i64 with Div, Unsafe {
 	return 0
 }
 
-func (s *Stream) WriteS16LE(sys Syscall, src const []i16) i64 with Div, Unsafe {
+func (s *Stream) WriteS16LE(sys Syscall, src const []i16) i64 with Guarded, Unsafe {
 	_ = sys
 	if s.hWave == 0 {
 		return 9
 	}
 	pos := usize(0)
-	for pos < len(src) {
+	for step := usize(0); step < len(src) && pos < len(src); step++ {
 		idx := s.cur
 		if s.active[idx] {
 			for (s.hdrs[idx].DwFlags & winWhdrDone) == 0 {
@@ -552,7 +552,7 @@ func (s *Stream) WriteS16LE(sys Syscall, src const []i16) i64 with Div, Unsafe {
 	return 0
 }
 
-func (s *Stream) Drain(sys Syscall) i64 with Div, Unsafe {
+func (s *Stream) Drain(sys Syscall) i64 with Guarded, Unsafe {
 	_ = sys
 	if s.hWave == 0 || s.isRecord {
 		return 0
@@ -684,7 +684,7 @@ func StreamFileOpenRead(sf *StreamFile, sys Syscall, path string) i64 with Unsaf
 	return 0
 }
 
-func (sf *StreamFile) WriteBytes(sys Syscall, data const []byte) i64 with Div, Unsafe {
+func (sf *StreamFile) WriteBytes(sys Syscall, data const []byte) i64 with Guarded, Unsafe {
 	_ = sys
 	if sf.h == 0 {
 		return 9
@@ -704,7 +704,7 @@ func (sf *StreamFile) WriteBytes(sys Syscall, data const []byte) i64 with Div, U
 	return 0
 }
 
-func (sf *StreamFile) ReadBytes(sys Syscall, dst []byte) (usize, i64) with Div, Unsafe {
+func (sf *StreamFile) ReadBytes(sys Syscall, dst []byte) (usize, i64) with Guarded, Unsafe {
 	_ = sys
 	if sf.h == 0 {
 		return 0, 9
