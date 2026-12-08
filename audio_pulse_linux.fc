@@ -1,6 +1,6 @@
 // Package audio — Pure-FinCore PulseAudio / PipeWire Native Wire Protocol v16
 // TagStruct codec and device-list parser (Linux backend).
-package audio on linux with FS, Env, Syscall, Guarded, Unsafe
+package audio on linux with FS, Env, Syscall, Guarded
 
 const (
 	// PulseAudio Native Protocol v16 wire constants

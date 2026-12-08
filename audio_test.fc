@@ -1,4 +1,4 @@
-package audio on linux with FS, Env, Syscall, Guarded, Unsafe
+package audio on linux with FS, Env, Syscall, Guarded
 
 import (
 	"std/testing"
