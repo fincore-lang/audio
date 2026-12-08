@@ -37,26 +37,26 @@ type WinWaveHdr struct {
 extern "CreateEventA" func winCreateEventA(sec u64, manualReset i32, initialState i32, name u64) u64 with FFI
 extern "WaitForSingleObject" func winWaitForSingleObject(hObj u64, ms u32) u32 with Guarded, FFI
 extern "CloseHandle" func winCloseHandle(hObj u64) i32 with FFI
-extern "CreateFileA" func winCreateFileA(name u64, access u32, share u32, sec u64, disp u32, flags u32, tmpl u64) u64 with FFI
-extern "WriteFile" func winWriteFile(h u64, buf u64, n u32, written *u32, ov u64) i32 with Guarded, FFI
-extern "ReadFile" func winReadFile(h u64, buf u64, n u32, got *u32, ov u64) i32 with Guarded, FFI
+extern "CreateFileA" func winCreateFileA(name const *[256]byte, access u32, share u32, sec u64, disp u32, flags u32, tmpl u64) u64 with FFI
+extern "WriteFile" func winWriteFile(h u64, buf const []byte, written *u32, ov u64) i32 with Guarded, FFI
+extern "ReadFile" func winReadFile(h u64, buf []byte, got *u32, ov u64) i32 with Guarded, FFI
 
 extern "winmm$waveInGetNumDevs" func winWaveInGetNumDevs() u32 with FFI
-extern "winmm$waveInGetDevCapsA" func winWaveInGetDevCapsA(devID u64, caps u64, sz u32) u32 with FFI
-extern "winmm$waveInOpen" func winWaveInOpen(phwi *u64, devID u32, pwfx u64, cb u64, cbInst u64, flags u32) u32 with FFI
-extern "winmm$waveInPrepareHeader" func winWaveInPrepareHeader(hwi u64, pwh u64, cbwh u32) u32 with FFI
-extern "winmm$waveInUnprepareHeader" func winWaveInUnprepareHeader(hwi u64, pwh u64, cbwh u32) u32 with FFI
-extern "winmm$waveInAddBuffer" func winWaveInAddBuffer(hwi u64, pwh u64, cbwh u32) u32 with FFI
+extern "winmm$waveInGetDevCapsA" func winWaveInGetDevCapsA(devID u64, caps *[48]byte, sz u32 where sz == 48) u32 with FFI
+extern "winmm$waveInOpen" func winWaveInOpen(phwi *u64, devID u32, pwfx const *[18]byte, cb u64, cbInst u64, flags u32) u32 with FFI
+extern "winmm$waveInPrepareHeader" func winWaveInPrepareHeader(hwi u64, pwh *WinWaveHdr, cbwh u32 where cbwh == 48) u32 with FFI
+extern "winmm$waveInUnprepareHeader" func winWaveInUnprepareHeader(hwi u64, pwh *WinWaveHdr, cbwh u32 where cbwh == 48) u32 with FFI
+extern "winmm$waveInAddBuffer" func winWaveInAddBuffer(hwi u64, pwh *WinWaveHdr, cbwh u32 where cbwh == 48) u32 with FFI
 extern "winmm$waveInStart" func winWaveInStart(hwi u64) u32 with FFI
 extern "winmm$waveInReset" func winWaveInReset(hwi u64) u32 with FFI
 extern "winmm$waveInClose" func winWaveInClose(hwi u64) u32 with FFI
 
 extern "winmm$waveOutGetNumDevs" func winWaveOutGetNumDevs() u32 with FFI
-extern "winmm$waveOutGetDevCapsA" func winWaveOutGetDevCapsA(devID u64, caps u64, sz u32) u32 with FFI
-extern "winmm$waveOutOpen" func winWaveOutOpen(phwo *u64, devID u32, pwfx u64, cb u64, cbInst u64, flags u32) u32 with FFI
-extern "winmm$waveOutPrepareHeader" func winWaveOutPrepareHeader(hwo u64, pwh u64, cbwh u32) u32 with FFI
-extern "winmm$waveOutUnprepareHeader" func winWaveOutUnprepareHeader(hwo u64, pwh u64, cbwh u32) u32 with FFI
-extern "winmm$waveOutWrite" func winWaveOutWrite(hwo u64, pwh u64, cbwh u32) u32 with FFI
+extern "winmm$waveOutGetDevCapsA" func winWaveOutGetDevCapsA(devID u64, caps *[52]byte, sz u32 where sz == 52) u32 with FFI
+extern "winmm$waveOutOpen" func winWaveOutOpen(phwo *u64, devID u32, pwfx const *[18]byte, cb u64, cbInst u64, flags u32) u32 with FFI
+extern "winmm$waveOutPrepareHeader" func winWaveOutPrepareHeader(hwo u64, pwh *WinWaveHdr, cbwh u32 where cbwh == 48) u32 with FFI
+extern "winmm$waveOutUnprepareHeader" func winWaveOutUnprepareHeader(hwo u64, pwh *WinWaveHdr, cbwh u32 where cbwh == 48) u32 with FFI
+extern "winmm$waveOutWrite" func winWaveOutWrite(hwo u64, pwh *WinWaveHdr, cbwh u32 where cbwh == 48) u32 with FFI
 extern "winmm$waveOutReset" func winWaveOutReset(hwo u64) u32 with FFI
 extern "winmm$waveOutClose" func winWaveOutClose(hwo u64) u32 with FFI
 
@@ -134,7 +134,7 @@ func ListDevices(list *DeviceList, sys Syscall, fs FS, env Env) i64 with FFI {
 		var caps [48]byte
 		var mmErr u32 = 0
 		{
-			mmErr = winWaveInGetDevCapsA(u64(i), ffiSlicePtr(caps[:]), 48)
+			mmErr = winWaveInGetDevCapsA(u64(i), &caps, 48)
 		}
 		if mmErr == 0 {
 			var dev Device
@@ -155,7 +155,7 @@ func ListDevices(list *DeviceList, sys Syscall, fs FS, env Env) i64 with FFI {
 		var caps [52]byte
 		var mmErr u32 = 0
 		{
-			mmErr = winWaveOutGetDevCapsA(u64(i), ffiSlicePtr(caps[:]), 52)
+			mmErr = winWaveOutGetDevCapsA(u64(i), &caps, 52)
 		}
 		if mmErr == 0 {
 			var dev Device
@@ -183,7 +183,7 @@ func winResolveDevID(devName const []byte, isInput bool) u32 with FFI {
 			var caps [48]byte
 			var mmErr u32 = 0
 			{
-				mmErr = winWaveInGetDevCapsA(u64(i), ffiSlicePtr(caps[:]), 48)
+				mmErr = winWaveInGetDevCapsA(u64(i), &caps, 48)
 			}
 			if mmErr == 0 {
 				var nm [32]byte
@@ -202,7 +202,7 @@ func winResolveDevID(devName const []byte, isInput bool) u32 with FFI {
 			var caps [52]byte
 			var mmErr u32 = 0
 			{
-				mmErr = winWaveOutGetDevCapsA(u64(i), ffiSlicePtr(caps[:]), 52)
+				mmErr = winWaveOutGetDevCapsA(u64(i), &caps, 52)
 			}
 			if mmErr == 0 {
 				var nm [32]byte
@@ -272,7 +272,7 @@ func OpenRecordDev(
 	var hwi u64 = 0
 	var mmErr u32 = 0
 	{
-		mmErr = winWaveInOpen(&hwi, devID, ffiSlicePtr(wfx[:]), hEvent, 0, winCallbackEvent)
+		mmErr = winWaveInOpen(&hwi, devID, &wfx, hEvent, 0, winCallbackEvent)
 	}
 	if mmErr != 0 || hwi == 0 {
 		{
@@ -287,7 +287,6 @@ func OpenRecordDev(
 	for i := usize(0); i < winRingCount; i++ {
 		st.active[i] = false
 		var bufAddr u64 = 0
-		var hdrAddr u64 = 0
 		{
 			bufAddr = ffiSlicePtr(st.bufs[i][:])
 		}
@@ -302,8 +301,7 @@ func OpenRecordDev(
 			Reserved:        0,
 		}
 		{
-			hdrAddr = ffiPtr(&st.hdrs[i])
-			mmErr = winWaveInPrepareHeader(hwi, hdrAddr, winHdrSize)
+			mmErr = winWaveInPrepareHeader(hwi, &st.hdrs[i], winHdrSize)
 		}
 		if mmErr != 0 {
 			{
@@ -314,7 +312,7 @@ func OpenRecordDev(
 			return i64(mmErr)
 		}
 		{
-			mmErr = winWaveInAddBuffer(hwi, hdrAddr, winHdrSize)
+			mmErr = winWaveInAddBuffer(hwi, &st.hdrs[i], winHdrSize)
 		}
 		if mmErr != 0 {
 			{
@@ -400,7 +398,7 @@ func OpenPlaybackDev(
 	var hwo u64 = 0
 	var mmErr u32 = 0
 	{
-		mmErr = winWaveOutOpen(&hwo, devID, ffiSlicePtr(wfx[:]), hEvent, 0, winCallbackEvent)
+		mmErr = winWaveOutOpen(&hwo, devID, &wfx, hEvent, 0, winCallbackEvent)
 	}
 	if mmErr != 0 || hwo == 0 {
 		{
@@ -451,13 +449,11 @@ func (s *Stream) ReadS16LE(sys Syscall, dst []i16) i64 with Guarded, FFI {
 		}
 		pos += nSamples
 
-		var hdrAddr u64 = 0
 		var bufAddr u64 = 0
 		var mmErr u32 = 0
 		{
-			hdrAddr = ffiPtr(&s.hdrs[idx])
 			bufAddr = ffiSlicePtr(s.bufs[idx][:])
-			_ = winWaveInUnprepareHeader(s.hWave, hdrAddr, winHdrSize)
+			_ = winWaveInUnprepareHeader(s.hWave, &s.hdrs[idx], winHdrSize)
 		}
 		s.hdrs[idx] = WinWaveHdr{
 			LpData:          bufAddr,
@@ -470,9 +466,9 @@ func (s *Stream) ReadS16LE(sys Syscall, dst []i16) i64 with Guarded, FFI {
 			Reserved:        0,
 		}
 		{
-			mmErr = winWaveInPrepareHeader(s.hWave, hdrAddr, winHdrSize)
+			mmErr = winWaveInPrepareHeader(s.hWave, &s.hdrs[idx], winHdrSize)
 			if mmErr == 0 {
-				mmErr = winWaveInAddBuffer(s.hWave, hdrAddr, winHdrSize)
+				mmErr = winWaveInAddBuffer(s.hWave, &s.hdrs[idx], winHdrSize)
 			}
 		}
 		if mmErr != 0 {
@@ -501,10 +497,8 @@ func (s *Stream) WriteS16LE(sys Syscall, src const []i16) i64 with Guarded, FFI 
 					return 110
 				}
 			}
-			var oldAddr u64 = 0
 			{
-				oldAddr = ffiPtr(&s.hdrs[idx])
-				_ = winWaveOutUnprepareHeader(s.hWave, oldAddr, winHdrSize)
+				_ = winWaveOutUnprepareHeader(s.hWave, &s.hdrs[idx], winHdrSize)
 			}
 			s.active[idx] = false
 		}
@@ -521,7 +515,6 @@ func (s *Stream) WriteS16LE(sys Syscall, src const []i16) i64 with Guarded, FFI 
 		pos += nSamples
 
 		var bufAddr u64 = 0
-		var hdrAddr u64 = 0
 		var mmErr u32 = 0
 		{
 			bufAddr = ffiSlicePtr(s.bufs[idx][:])
@@ -537,10 +530,9 @@ func (s *Stream) WriteS16LE(sys Syscall, src const []i16) i64 with Guarded, FFI 
 			Reserved:        0,
 		}
 		{
-			hdrAddr = ffiPtr(&s.hdrs[idx])
-			mmErr = winWaveOutPrepareHeader(s.hWave, hdrAddr, winHdrSize)
+			mmErr = winWaveOutPrepareHeader(s.hWave, &s.hdrs[idx], winHdrSize)
 			if mmErr == 0 {
-				mmErr = winWaveOutWrite(s.hWave, hdrAddr, winHdrSize)
+				mmErr = winWaveOutWrite(s.hWave, &s.hdrs[idx], winHdrSize)
 			}
 		}
 		if mmErr != 0 {
@@ -570,10 +562,8 @@ func (s *Stream) Drain(sys Syscall) i64 with Guarded, FFI {
 				break
 			}
 		}
-		var hdrAddr u64 = 0
 		{
-			hdrAddr = ffiPtr(&s.hdrs[i])
-			_ = winWaveOutUnprepareHeader(s.hWave, hdrAddr, winHdrSize)
+			_ = winWaveOutUnprepareHeader(s.hWave, &s.hdrs[i], winHdrSize)
 		}
 		s.active[i] = false
 	}
@@ -591,10 +581,8 @@ func (s *Stream) Close(sys Syscall) with FFI {
 		}
 		for i := usize(0); i < winRingCount; i++ {
 			if s.active[i] {
-				var hdrAddr u64 = 0
 				{
-					hdrAddr = ffiPtr(&s.hdrs[i])
-					_ = winWaveInUnprepareHeader(s.hWave, hdrAddr, winHdrSize)
+					_ = winWaveInUnprepareHeader(s.hWave, &s.hdrs[i], winHdrSize)
 				}
 				s.active[i] = false
 			}
@@ -608,10 +596,8 @@ func (s *Stream) Close(sys Syscall) with FFI {
 		}
 		for i := usize(0); i < winRingCount; i++ {
 			if s.active[i] {
-				var hdrAddr u64 = 0
 				{
-					hdrAddr = ffiPtr(&s.hdrs[i])
-					_ = winWaveOutUnprepareHeader(s.hWave, hdrAddr, winHdrSize)
+					_ = winWaveOutUnprepareHeader(s.hWave, &s.hdrs[i], winHdrSize)
 				}
 				s.active[i] = false
 			}
@@ -651,7 +637,7 @@ func StreamFileCreate(sf *StreamFile, sys Syscall, path string) i64 with FFI {
 	cpath[n] = 0
 	var h u64 = 0
 	{
-		h = winCreateFileA(ffiSlicePtr(cpath[:]), winGenericWrite, winFileShareRead, 0, winCreateAlways, winFileAttrNormal, 0)
+		h = winCreateFileA(&cpath, winGenericWrite, winFileShareRead, 0, winCreateAlways, winFileAttrNormal, 0)
 	}
 	if h == 0 || h == winInvalidHandle {
 		return 5
@@ -675,7 +661,7 @@ func StreamFileOpenRead(sf *StreamFile, sys Syscall, path string) i64 with FFI {
 	cpath[n] = 0
 	var h u64 = 0
 	{
-		h = winCreateFileA(ffiSlicePtr(cpath[:]), winGenericRead, winFileShareRead, 0, winOpenExisting, winFileAttrNormal, 0)
+		h = winCreateFileA(&cpath, winGenericRead, winFileShareRead, 0, winOpenExisting, winFileAttrNormal, 0)
 	}
 	if h == 0 || h == winInvalidHandle {
 		return 2
@@ -694,7 +680,7 @@ func (sf *StreamFile) WriteBytes(sys Syscall, data const []byte) i64 with Guarde
 		var written u32 = 0
 		var ok i32 = 0
 		{
-			ok = winWriteFile(sf.h, ffiSlicePtr(data[pos:]), u32(len(data)-pos), &written, 0)
+			ok = winWriteFile(sf.h, data[pos:], &written, 0)
 		}
 		if ok == 0 || written == 0 {
 			return 5
@@ -714,7 +700,7 @@ func (sf *StreamFile) ReadBytes(sys Syscall, dst []byte) (usize, i64) with Guard
 		var got u32 = 0
 		var ok i32 = 0
 		{
-			ok = winReadFile(sf.h, ffiSlicePtr(dst[pos:]), u32(len(dst)-pos), &got, 0)
+			ok = winReadFile(sf.h, dst[pos:], &got, 0)
 		}
 		if ok == 0 {
 			return pos, 5
