@@ -38,8 +38,8 @@ extern "CreateEventA" func winCreateEventA(sec u64, manualReset i32, initialStat
 extern "WaitForSingleObject" func winWaitForSingleObject(hObj u64, ms u32) u32 with Guarded, FFI
 extern "CloseHandle" func winCloseHandle(hObj u64) i32 with FFI
 extern "CreateFileA" func winCreateFileA(name const *[256]byte, access u32, share u32, sec u64, disp u32, flags u32, tmpl u64) u64 with FFI
-extern "WriteFile" func winWriteFile(h u64, buf const []byte, written *u32, ov u64) i32 with Guarded, FFI
-extern "ReadFile" func winReadFile(h u64, buf []byte, got *u32, ov u64) i32 with Guarded, FFI
+extern "WriteFile" func winWriteFile(h u64, buf const []byte, written *u32, ov u64) (ok i32 where *written <= u32(len(buf))) with Guarded, FFI
+extern "ReadFile" func winReadFile(h u64, buf []byte, got *u32, ov u64) (ok i32 where *got <= u32(len(buf))) with Guarded, FFI
 
 extern "winmm$waveInGetNumDevs" func winWaveInGetNumDevs() u32 with FFI
 extern "winmm$waveInGetDevCapsA" func winWaveInGetDevCapsA(devID u64, caps *[48]byte, sz u32 where sz == 48) u32 with FFI
